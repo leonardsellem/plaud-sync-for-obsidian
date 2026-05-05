@@ -22,7 +22,8 @@ function stripMarkup(value: string): string {
 	return value
 		.replace(/<[^>]*>/g, ' ')
 		.replace(/!\[.*?\]\(.*?\)/g, ' ')
-		.replace(/\s+/g, ' ')
+		.replace(/[ \t]+/g, ' ')
+		.replace(/\n\s*\n\s*\n+/g, '\n\n')
 		.trim();
 }
 
@@ -242,4 +243,8 @@ export function normalizePlaudDetail(raw: unknown): NormalizedPlaudDetail {
 		transcript: extractTranscript(detail),
 		raw: detail
 	};
+}
+
+export function hasTranscript(detail: NormalizedPlaudDetail): boolean {
+	return detail.transcript.trim().length > 0;
 }

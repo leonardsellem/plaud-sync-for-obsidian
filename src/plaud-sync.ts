@@ -6,6 +6,7 @@ export interface PlaudSyncSettings {
 	syncFolder: string;
 	filenamePattern: string;
 	updateExisting: boolean;
+	excludeWithoutTranscript: boolean;
 	lastSyncAtMs: number;
 }
 
@@ -19,6 +20,7 @@ export interface PlaudSyncSummary {
 	selected: number;
 	created: number;
 	updated: number;
+	renamed: number;
 	skipped: number;
 	failed: number;
 	lastSyncAtMsBefore: number;
@@ -120,6 +122,7 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 
 	let created = 0;
 	let updated = 0;
+	let renamed = 0;
 	let skipped = 0;
 	let failed = 0;
 	let checkpointCandidate = checkpointBefore;
@@ -131,6 +134,18 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 		try {
 			const detail = await input.api.getFileDetail(fileId);
 			const normalized = input.normalizeDetail(detail);
+			
+			// Skip notes without transcription if the setting is enabled
+			if (input.settings.excludeWithoutTranscript && !normalized.transcript.trim()) {
+				skipped += 1;
+				checkpointCandidate = Math.max(
+					checkpointCandidate,
+					normalizeTimestampMs(summary.start_time),
+					normalizeTimestampMs(normalized.startAtMs)
+				);
+				continue;
+			}
+			
 			const markdown = input.renderMarkdown(normalized);
 			const upsertResult = await input.upsertNote({
 				vault: input.vault,
@@ -147,6 +162,8 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 				created += 1;
 			} else if (upsertResult.action === 'updated') {
 				updated += 1;
+			} else if (upsertResult.action === 'renamed') {
+				renamed += 1;
 			} else {
 				skipped += 1;
 			}
@@ -176,6 +193,7 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 		selected: selected.length,
 		created,
 		updated,
+		renamed,
 		skipped,
 		failed,
 		lastSyncAtMsBefore: checkpointBefore,
