@@ -6,6 +6,7 @@ export interface PlaudSyncSettings {
 	syncFolder: string;
 	filenamePattern: string;
 	updateExisting: boolean;
+	excludeWithoutTranscript: boolean;
 	lastSyncAtMs: number;
 }
 
@@ -19,6 +20,7 @@ export interface PlaudSyncSummary {
 	selected: number;
 	created: number;
 	updated: number;
+	renamed: number;
 	skipped: number;
 	failed: number;
 	lastSyncAtMsBefore: number;
@@ -105,12 +107,17 @@ export function shouldSyncFile(summary: PlaudFileSummary, lastSyncAtMs: number):
 		return true;
 	}
 
-	const startAtMs = normalizeTimestampMs(summary.start_time);
-	if (startAtMs === 0) {
+	// Use edit_time to determine if file has changed
+	// edit_time is in seconds, convert to milliseconds
+	// This covers both new recordings and transcribed/modified notes
+	const editTimeSeconds = normalizeTimestampMs(summary.edit_time);
+	if (editTimeSeconds === 0) {
+		// If edit_time is missing, sync it to be safe
 		return true;
 	}
 
-	return startAtMs > checkpoint;
+	const editTimeMs = editTimeSeconds * 1000;
+	return editTimeMs > checkpoint;
 }
 
 export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncSummary> {
@@ -120,6 +127,7 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 
 	let created = 0;
 	let updated = 0;
+	let renamed = 0;
 	let skipped = 0;
 	let failed = 0;
 	let checkpointCandidate = checkpointBefore;
@@ -131,6 +139,18 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 		try {
 			const detail = await input.api.getFileDetail(fileId);
 			const normalized = input.normalizeDetail(detail);
+			
+			// Skip notes without transcription if the setting is enabled
+			if (input.settings.excludeWithoutTranscript && !normalized.transcript.trim()) {
+				skipped += 1;
+				// Update checkpoint using edit_time
+				const editTimeSeconds = normalizeTimestampMs(summary.edit_time);
+				if (editTimeSeconds > 0) {
+					checkpointCandidate = Math.max(checkpointCandidate, editTimeSeconds * 1000);
+				}
+				continue;
+			}
+			
 			const markdown = input.renderMarkdown(normalized);
 			const upsertResult = await input.upsertNote({
 				vault: input.vault,
@@ -147,15 +167,17 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 				created += 1;
 			} else if (upsertResult.action === 'updated') {
 				updated += 1;
+			} else if (upsertResult.action === 'renamed') {
+				renamed += 1;
 			} else {
 				skipped += 1;
 			}
 
-			checkpointCandidate = Math.max(
-				checkpointCandidate,
-				normalizeTimestampMs(summary.start_time),
-				normalizeTimestampMs(normalized.startAtMs)
-			);
+			// Update checkpoint using edit_time
+			const editTimeSeconds = normalizeTimestampMs(summary.edit_time);
+			if (editTimeSeconds > 0) {
+				checkpointCandidate = Math.max(checkpointCandidate, editTimeSeconds * 1000);
+			}
 		} catch (error) {
 			failed += 1;
 			failures.push({
@@ -176,6 +198,7 @@ export async function runPlaudSync(input: RunPlaudSyncInput): Promise<PlaudSyncS
 		selected: selected.length,
 		created,
 		updated,
+		renamed,
 		skipped,
 		failed,
 		lastSyncAtMsBefore: checkpointBefore,
