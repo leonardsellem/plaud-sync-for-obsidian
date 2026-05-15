@@ -19,12 +19,22 @@ export interface PlaudFileSummary {
 	file_id?: string;
 	is_trash?: boolean;
 	start_time?: number;
+	edit_time?: number;
+	filetag_id_list?: string[];
 }
 
 export interface PlaudFileDetail {
 	id: string;
 	file_id?: string;
+	filetag_id_list?: string[];
 	[key: string]: unknown;
+}
+
+export interface PlaudFiletag {
+	id: string;
+	name: string;
+	icon?: string;
+	color?: string;
 }
 
 type PlaudEnvelope<T> = {
@@ -48,6 +58,7 @@ export type PlaudRequestFn = (request: PlaudRequest) => Promise<PlaudRequestResu
 export interface PlaudApiClient {
 	listFiles(): Promise<PlaudFileSummary[]>;
 	getFileDetail(fileId: string): Promise<PlaudFileDetail>;
+	listFiletags(): Promise<PlaudFiletag[]>;
 }
 
 export interface CreatePlaudApiClientOptions {
@@ -153,8 +164,13 @@ function extractListPayload(json: unknown): PlaudFileSummary[] {
 		throw new PlaudApiError('invalid_response', 'Plaud file list payload is malformed.');
 	}
 
-	const envelope = json as PlaudEnvelope<PlaudFileSummary[]>;
+	const envelope = json as PlaudEnvelope<PlaudFileSummary[]> & {data_file_total?: unknown};
 	assertSuccessStatusIfPresent(envelope);
+
+	// Log total count if available
+	if (typeof envelope.data_file_total === 'number') {
+		console.log(`[plaud-api] Total files in Plaud: ${envelope.data_file_total}`);
+	}
 
 	if (Array.isArray(envelope.payload)) {
 		return envelope.payload;
@@ -169,6 +185,33 @@ function extractListPayload(json: unknown): PlaudFileSummary[] {
 	}
 
 	throw new PlaudApiError('invalid_response', 'Plaud file list payload must be an array.');
+}
+
+function extractFiletagListPayload(json: unknown): PlaudFiletag[] {
+	if (Array.isArray(json)) {
+		return json as PlaudFiletag[];
+	}
+
+	if (!isRecord(json)) {
+		throw new PlaudApiError('invalid_response', 'Plaud filetag list payload is malformed.');
+	}
+
+	const envelope = json as PlaudEnvelope<PlaudFiletag[]> & {data_filetag_list?: unknown};
+	assertSuccessStatusIfPresent(envelope);
+
+	if (Array.isArray(envelope.payload)) {
+		return envelope.payload;
+	}
+
+	if (Array.isArray(envelope.data_filetag_list)) {
+		return envelope.data_filetag_list as PlaudFiletag[];
+	}
+
+	if (Array.isArray(envelope.data)) {
+		return envelope.data as PlaudFiletag[];
+	}
+
+	throw new PlaudApiError('invalid_response', 'Plaud filetag list payload must be an array.');
 }
 
 function normalizeFileDetail(raw: unknown): PlaudFileDetail {
@@ -221,7 +264,7 @@ export function createPlaudApiClient(options: CreatePlaudApiClientOptions): Plau
 	return {
 		async listFiles(): Promise<PlaudFileSummary[]> {
 			const json = await requestJson(request, {
-				url: `${apiDomain}/file/simple/web`,
+				url: `${apiDomain}/file/simple/web?skip=0&limit=99999&is_trash=2&sort_by=start_time&is_desc=true`,
 				method: 'GET',
 				headers: {
 					Authorization: `Bearer ${token}`
@@ -243,6 +286,19 @@ export function createPlaudApiClient(options: CreatePlaudApiClientOptions): Plau
 			});
 
 			return extractDetailPayload(json);
+		},
+
+		async listFiletags(): Promise<PlaudFiletag[]> {
+			const json = await requestJson(request, {
+				url: `${apiDomain}/filetag/`,
+				method: 'GET',
+				headers: {
+					Authorization: `Bearer ${token}`
+				},
+				throw: false
+			});
+
+			return extractFiletagListPayload(json);
 		}
 	};
 }

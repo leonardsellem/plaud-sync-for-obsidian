@@ -1,4 +1,4 @@
-import {Notice, Plugin, requestUrl, TFile} from 'obsidian';
+import {Notice, Plugin, requestUrl, TFile, TFolder} from 'obsidian';
 import {registerPlaudCommands} from './commands';
 import {type PlaudPluginSettings, normalizeSettings, toPersistedSettings} from './settings-schema';
 import {PlaudSettingTab} from './settings';
@@ -12,6 +12,8 @@ import {type PlaudVaultAdapter, upsertPlaudNote} from './plaud-vault';
 import {PlaudApiError, type PlaudApiClient, type PlaudFileDetail} from './plaud-api';
 import {DEFAULT_RETRY_POLICY, sanitizeTelemetryMessage, type RetryTelemetryEvent, withRetry} from './plaud-retry';
 import {hydratePlaudDetailContent} from './plaud-content-hydrator';
+import {ObsidianProgressReporter} from './obsidian-progress-reporter';
+import {NoOpProgressReporter} from './progress-reporter';
 
 function toErrorMessage(error: unknown): string {
 	if (error instanceof Error && error.message.trim().length > 0) {
@@ -44,14 +46,25 @@ function toActionableMessage(error: unknown): string {
 }
 
 function formatSyncSummary(summary: PlaudSyncSummary): string {
-	return `Plaud sync complete. Created ${summary.created}, updated ${summary.updated}, skipped ${summary.skipped}, failed ${summary.failed}.`;
+	const parts = [`Created ${summary.created}`, `updated ${summary.updated}`];
+	if (summary.renamed > 0) {
+		parts.push(`renamed ${summary.renamed}`);
+	}
+	parts.push(`skipped ${summary.skipped}`, `failed ${summary.failed}`);
+	return `Plaud sync complete. ${parts.join(', ')}.`;
 }
 
 export default class PlaudSyncPlugin extends Plugin {
 	settings: PlaudPluginSettings;
 	private syncRuntime: PlaudSyncRuntime | null = null;
+	private statusBarItem: HTMLElement | null = null;
 
 	async onload(): Promise<void> {
+		// Add status bar item for progress display
+		this.statusBarItem = this.addStatusBarItem();
+		this.statusBarItem.setText('');
+		
+		console.log('[plaud-sync] Plugin loading...');
 		await this.loadSettings();
 		this.syncRuntime = createPlaudSyncRuntime({
 			isStartupEnabled: () => this.settings.syncOnStartup,
@@ -64,7 +77,29 @@ export default class PlaudSyncPlugin extends Plugin {
 		registerPlaudCommands(this);
 		this.addSettingTab(new PlaudSettingTab(this.app, this));
 
+		console.log('[plaud-sync] Plugin loaded successfully');
 		void this.syncRuntime.runStartupSync();
+	}
+
+	async onunload(): Promise<void> {
+		console.log('[plaud-sync] Plugin unloading...');
+		
+		// Cancel any in-flight sync operations
+		if (this.syncRuntime) {
+			if (this.syncRuntime.isRunning()) {
+				console.log('[plaud-sync] Waiting for sync to complete...');
+				await this.syncRuntime.cancel();
+			}
+			this.syncRuntime = null;
+		}
+		
+		// Clear status bar
+		if (this.statusBarItem) {
+			this.statusBarItem.setText('');
+			this.statusBarItem = null;
+		}
+		
+		console.log('[plaud-sync] Plugin unloaded successfully');
 	}
 
 	async loadSettings(): Promise<void> {
@@ -101,6 +136,66 @@ export default class PlaudSyncPlugin extends Plugin {
 		}
 	}
 
+	async deleteEmptyFolders(): Promise<void> {
+		const syncFolder = this.settings.syncFolder.replace(/\/+$/, '').trim() || 'Plaud';
+		
+		try {
+			let totalDeleted = 0;
+			let deletedInPass = 0;
+			
+			// Keep iterating until no more empty folders are found
+			do {
+				deletedInPass = await this.deleteEmptyFoldersPass(syncFolder);
+				totalDeleted += deletedInPass;
+			} while (deletedInPass > 0);
+			
+			if (totalDeleted === 0) {
+				new Notice('No empty folders found.');
+			} else {
+				new Notice(`Deleted ${totalDeleted} empty folder${totalDeleted === 1 ? '' : 's'}.`);
+			}
+		} catch (error) {
+			this.logFailure('delete_empty_folders_failed', error);
+			new Notice(`Failed to delete empty folders: ${toActionableMessage(error)}`);
+		}
+	}
+
+	private async deleteEmptyFoldersPass(folderPath: string): Promise<number> {
+		let deletedCount = 0;
+		const folder = this.app.vault.getAbstractFileByPath(folderPath);
+		
+		if (!folder || !(folder instanceof TFolder)) {
+			return deletedCount;
+		}
+
+		// Collect all subfolders first to avoid iterator issues during deletion
+		const subfolders: string[] = [];
+		for (const child of folder.children) {
+			if (child instanceof TFolder) {
+				subfolders.push(child.path);
+			}
+		}
+
+		// Process subfolders (depth-first)
+		for (const subfolderPath of subfolders) {
+			deletedCount += await this.deleteEmptyFoldersPass(subfolderPath);
+		}
+
+		// After processing children, check if this folder is now empty
+		// Re-fetch the folder to get updated children list
+		const updatedFolder = this.app.vault.getAbstractFileByPath(folderPath);
+		if (updatedFolder && updatedFolder instanceof TFolder && updatedFolder.children.length === 0) {
+			try {
+				await this.app.vault.delete(updatedFolder);
+				deletedCount++;
+			} catch (error) {
+				console.warn(`[plaud-sync] Failed to delete empty folder: ${folderPath}`, error);
+			}
+		}
+
+		return deletedCount;
+	}
+
 	private ensureSyncRuntime(): PlaudSyncRuntime {
 		if (!this.syncRuntime) {
 			this.syncRuntime = createPlaudSyncRuntime({
@@ -116,10 +211,26 @@ export default class PlaudSyncPlugin extends Plugin {
 	}
 
 	private async runSync(trigger: SyncTrigger): Promise<void> {
+		console.log(`[plaud-sync] Starting ${trigger} sync...`);
 		try {
-			const summary = await this.executeSyncBatch();
+			const summary = await this.executeSyncBatch(trigger);
+			console.log('[plaud-sync] Sync completed:', {
+				listed: summary.listed,
+				selected: summary.selected,
+				created: summary.created,
+				updated: summary.updated,
+				renamed: summary.renamed,
+				skipped: summary.skipped,
+				failed: summary.failed,
+				checkpointBefore: new Date(summary.lastSyncAtMsBefore).toISOString(),
+				checkpointAfter: new Date(summary.lastSyncAtMsAfter).toISOString()
+			});
 			if (trigger === 'manual') {
-				new Notice(formatSyncSummary(summary));
+				if (summary.selected === 0 && summary.listed > 0) {
+					new Notice(`Plaud sync: No new recordings since last sync (${summary.listed} total recordings).`);
+				} else {
+					new Notice(formatSyncSummary(summary));
+				}
 			}
 		} catch (error) {
 			this.logFailure('sync_failed', error);
@@ -127,7 +238,7 @@ export default class PlaudSyncPlugin extends Plugin {
 		}
 	}
 
-	private async executeSyncBatch(): Promise<PlaudSyncSummary> {
+	private async executeSyncBatch(trigger: SyncTrigger): Promise<PlaudSyncSummary> {
 		const token = await getPlaudToken(this.app);
 		if (!token) {
 			throw new Error('Plaud token missing. Configure it in settings before syncing.');
@@ -150,8 +261,12 @@ export default class PlaudSyncPlugin extends Plugin {
 				}
 
 				return detail;
-			}
+			},
+			listFiletags: async () => this.retryApiCall('sync.list_filetags', async () => api.listFiletags())
 		};
+
+		// Create progress reporter for all syncs (both manual and startup)
+		const progress = new ObsidianProgressReporter('Plaud sync', this.statusBarItem);
 
 		return runPlaudSync({
 			api: resilientApi,
@@ -160,6 +275,7 @@ export default class PlaudSyncPlugin extends Plugin {
 				syncFolder: this.settings.syncFolder,
 				filenamePattern: this.settings.filenamePattern,
 				updateExisting: this.settings.updateExisting,
+				excludeWithoutTranscript: this.settings.excludeWithoutTranscript,
 				lastSyncAtMs: this.settings.lastSyncAtMs
 			},
 			saveCheckpoint: async (nextLastSyncAtMs) => {
@@ -168,7 +284,8 @@ export default class PlaudSyncPlugin extends Plugin {
 			},
 			normalizeDetail: normalizePlaudDetail,
 			renderMarkdown: renderPlaudMarkdown,
-			upsertNote: upsertPlaudNote
+			upsertNote: upsertPlaudNote,
+			progress
 		});
 	}
 
@@ -238,15 +355,24 @@ export default class PlaudSyncPlugin extends Plugin {
 					return;
 				}
 
-				if (this.app.vault.getAbstractFileByPath(normalized)) {
+				// Check if folder already exists
+				const existing = this.app.vault.getAbstractFileByPath(normalized);
+				if (existing) {
+					// Verify it's actually a folder, not a file
+					if (!(existing instanceof TFolder)) {
+						throw new Error(`Path exists but is not a folder: ${normalized}`);
+					}
 					return;
 				}
 
 				try {
 					await this.app.vault.createFolder(normalized);
-				} catch {
-					if (!this.app.vault.getAbstractFileByPath(normalized)) {
-						throw new Error(`Unable to create Plaud sync folder: ${normalized}`);
+				} catch (error) {
+					// Double-check if folder was created by another process
+					const recheck = this.app.vault.getAbstractFileByPath(normalized);
+					if (!recheck || !(recheck instanceof TFolder)) {
+						const message = error instanceof Error ? error.message : 'Unknown error';
+						throw new Error(`Unable to create folder '${normalized}': ${message}`);
 					}
 				}
 			},
@@ -261,13 +387,106 @@ export default class PlaudSyncPlugin extends Plugin {
 				);
 			},
 			read: async (path) => {
-				return this.app.vault.cachedRead(this.requireFile(path));
+				const file = this.requireFile(path);
+				try {
+					return await this.app.vault.cachedRead(file);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : 'Unknown error';
+					throw new Error(`Failed to read file '${path}': ${message}`);
+				}
 			},
 			write: async (path, content) => {
-				await this.app.vault.modify(this.requireFile(path), content);
+				const file = this.requireFile(path);
+				
+				// Validate content is not empty for safety
+				if (typeof content !== 'string') {
+					throw new Error(`Invalid content type for write operation: ${typeof content}`);
+				}
+				
+				try {
+					await this.app.vault.modify(file, content);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : 'Unknown error';
+					throw new Error(`Failed to write file '${path}': ${message}`);
+				}
 			},
 			create: async (path, content) => {
-				await this.app.vault.create(path, content);
+				// Validate path doesn't already exist
+				const existing = this.app.vault.getAbstractFileByPath(path);
+				if (existing) {
+					throw new Error(`Cannot create file, path already exists: ${path}`);
+				}
+				
+				// Validate content
+				if (typeof content !== 'string') {
+					throw new Error(`Invalid content type for create operation: ${typeof content}`);
+				}
+				
+				// Validate path format
+				if (!path.endsWith('.md')) {
+					throw new Error(`Invalid file path, must end with .md: ${path}`);
+				}
+				
+				try {
+					await this.app.vault.create(path, content);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : 'Unknown error';
+					throw new Error(`Failed to create file '${path}': ${message}`);
+				}
+			},
+			rename: async (oldPath, newPath) => {
+				// Validate source file exists
+				const sourceFile = this.requireFile(oldPath);
+				
+				// Validate target doesn't exist
+				const targetExists = this.app.vault.getAbstractFileByPath(newPath);
+				if (targetExists) {
+					throw new Error(`Cannot rename, target path already exists: ${newPath}`);
+				}
+				
+				// Validate paths are different
+				if (oldPath === newPath) {
+					throw new Error(`Source and target paths are identical: ${oldPath}`);
+				}
+				
+				// Validate new path format
+				if (!newPath.endsWith('.md')) {
+					throw new Error(`Invalid target path, must end with .md: ${newPath}`);
+				}
+				
+				try {
+					await this.app.vault.rename(sourceFile, newPath);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : 'Unknown error';
+					throw new Error(`Failed to rename '${oldPath}' to '${newPath}': ${message}`);
+				}
+			},
+			getFrontmatterFileId: (path) => {
+				// Use Obsidian's MetadataCache for fast frontmatter access
+				const file = this.app.vault.getAbstractFileByPath(path);
+				if (!(file instanceof TFile)) {
+					return null;
+				}
+				
+				const cache = this.app.metadataCache.getFileCache(file);
+				const frontmatter = cache?.frontmatter;
+				
+				// Check file_id first (preferred), then fall back to id
+				// This matches the resolveFileId() logic in plaud-sync.ts
+				const fileId = frontmatter?.file_id;
+				if (typeof fileId === 'string') {
+					const trimmed = fileId.trim();
+					if (trimmed) return trimmed;
+				}
+				
+				// Fall back to id if file_id is not present
+				const id = frontmatter?.id;
+				if (typeof id === 'string') {
+					const trimmed = id.trim();
+					if (trimmed) return trimmed;
+				}
+				
+				return null;
 			}
 		};
 	}

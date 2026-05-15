@@ -7,6 +7,7 @@ export interface NormalizedPlaudDetail {
 	summary: string;
 	highlights: string[];
 	transcript: string;
+	filetagId: string;
 	raw: Record<string, unknown>;
 }
 
@@ -22,7 +23,8 @@ function stripMarkup(value: string): string {
 	return value
 		.replace(/<[^>]*>/g, ' ')
 		.replace(/!\[.*?\]\(.*?\)/g, ' ')
-		.replace(/\s+/g, ' ')
+		.replace(/[ \t]+/g, ' ')
+		.replace(/\n\s*\n\s*\n+/g, '\n\n')
 		.trim();
 }
 
@@ -224,6 +226,17 @@ function extractTranscript(detail: Record<string, unknown>): string {
 	return '';
 }
 
+function extractFiletagId(detail: Record<string, unknown>): string {
+	const filetagList = detail.filetag_id_list;
+	if (Array.isArray(filetagList) && filetagList.length > 0) {
+		const firstTag = filetagList[0];
+		if (typeof firstTag === 'string' && firstTag.trim()) {
+			return firstTag.trim();
+		}
+	}
+	return '';
+}
+
 export function normalizePlaudDetail(raw: unknown): NormalizedPlaudDetail {
 	const detail = isRecord(raw) ? raw : {};
 
@@ -240,6 +253,11 @@ export function normalizePlaudDetail(raw: unknown): NormalizedPlaudDetail {
 		summary: extractSummary(detail),
 		highlights: extractHighlights(detail),
 		transcript: extractTranscript(detail),
+		filetagId: extractFiletagId(detail),
 		raw: detail
 	};
+}
+
+export function hasTranscript(detail: NormalizedPlaudDetail): boolean {
+	return detail.transcript.trim().length > 0;
 }

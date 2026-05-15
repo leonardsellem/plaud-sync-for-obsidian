@@ -4,6 +4,8 @@ export interface PlaudVaultAdapter {
 	read(path: string): Promise<string>;
 	write(path: string, content: string): Promise<void>;
 	create(path: string, content: string): Promise<void>;
+	rename(oldPath: string, newPath: string): Promise<void>;
+	getFrontmatterFileId(path: string): string | null;
 }
 
 export interface BuildFilenameInput {
@@ -21,15 +23,28 @@ export interface UpsertPlaudNoteInput {
 	title: string;
 	date: string;
 	markdown: string;
+	folderName?: string;
 }
 
 export interface UpsertPlaudNoteResult {
-	action: 'created' | 'updated' | 'skipped';
+	action: 'created' | 'updated' | 'skipped' | 'renamed';
 	path: string;
+	oldPath?: string;
 }
 
 function normalizeFolder(folder: string): string {
 	return folder.replace(/\/+$/, '').trim() || 'Plaud';
+}
+
+function sanitizeFolderName(folderName: string): string {
+	// Replace invalid characters for file systems (Windows, macOS, Linux)
+	// Invalid: < > : " / \ | ? * and control characters
+	return folderName
+		.replace(/[<>:"/\\|?*\x00-\x1F]/g, '-')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/^\.+/, '') // Remove leading dots
+		.replace(/\.+$/, ''); // Remove trailing dots
 }
 
 function slugify(value: string): string {
@@ -55,7 +70,7 @@ function extractFrontmatter(content: string): string {
 	return content.slice(4, closing);
 }
 
-function extractFrontmatterFileId(content: string): string {
+export function extractFrontmatterFileId(content: string): string {
 	const frontmatter = extractFrontmatter(content);
 	if (!frontmatter) {
 		return '';
@@ -67,6 +82,53 @@ function extractFrontmatterFileId(content: string): string {
 		return '';
 	}
 
+	const startsWithDouble = raw.startsWith('"');
+	const endsWithDouble = raw.endsWith('"');
+	if (startsWithDouble && endsWithDouble && raw.length >= 2) {
+		return raw.slice(1, -1).trim();
+	}
+
+	const startsWithSingle = raw.startsWith("'");
+	const endsWithSingle = raw.endsWith("'");
+	if (startsWithSingle && endsWithSingle && raw.length >= 2) {
+		return raw.slice(1, -1).trim();
+	}
+
+	return raw;
+}
+
+export function extractFolderFromPath(path: string, baseFolder: string): string {
+	// Remove base folder and filename to get the subfolder
+	const normalized = path.replace(/\/+$/, '');
+	const baseFolderNormalized = baseFolder.replace(/\/+$/, '');
+	
+	if (!normalized.startsWith(baseFolderNormalized + '/')) {
+		return ''; // File is in base folder, no subfolder
+	}
+	
+	const relativePath = normalized.substring(baseFolderNormalized.length + 1);
+	const lastSlash = relativePath.lastIndexOf('/');
+	
+	if (lastSlash === -1) {
+		return ''; // File is directly in base folder
+	}
+	
+	return relativePath.substring(0, lastSlash);
+}
+
+export function extractFrontmatterFolder(content: string): string {
+	const frontmatter = extractFrontmatter(content);
+	if (!frontmatter) {
+		return '';
+	}
+
+	const match = frontmatter.match(/^plaud_folder:\s*(.+)$/m);
+	const raw = match?.[1]?.trim() ?? '';
+	if (!raw) {
+		return '';
+	}
+
+	// Remove quotes if present
 	const startsWithDouble = raw.startsWith('"');
 	const endsWithDouble = raw.endsWith('"');
 	if (startsWithDouble && endsWithDouble && raw.length >= 2) {
@@ -121,30 +183,59 @@ function resolveAvailablePath(folder: string, initialFileName: string, existingP
 }
 
 export async function upsertPlaudNote(input: UpsertPlaudNoteInput): Promise<UpsertPlaudNoteResult> {
-	const folder = normalizeFolder(input.syncFolder);
-	await input.vault.ensureFolder(folder);
+	const baseFolder = normalizeFolder(input.syncFolder);
+	
+	// Determine target folder: base folder + optional subfolder
+	// Sanitize folder name to remove invalid characters (like colons)
+	const targetFolder = input.folderName && input.folderName.trim()
+		? joinPath(baseFolder, sanitizeFolderName(input.folderName.trim()))
+		: baseFolder;
+	
+	await input.vault.ensureFolder(targetFolder);
 
-	const existingPaths = await input.vault.listMarkdownFiles(folder);
-	const existingSet = new Set(existingPaths);
+	// Search for existing file in ALL subfolders of base folder
+	const allPaths = await input.vault.listMarkdownFiles(baseFolder);
+	const existingSet = new Set(allPaths);
 
-	for (const path of existingPaths) {
+	const desiredFileName = buildPlaudFilename({
+		filenamePattern: input.filenamePattern,
+		date: input.date,
+		title: input.title
+	});
+
+	for (const path of allPaths) {
 		const fileId = extractFrontmatterFileId(await input.vault.read(path));
 		if (fileId === input.fileId) {
 			if (!input.updateExisting) {
 				return {action: 'skipped', path};
 			}
 
+			// Extract current filename and folder from path
+			const currentFileName = path.split('/').pop() || '';
+			const currentFolder = path.substring(0, path.lastIndexOf('/'));
+			
+			// Check if file needs to be moved to a different folder or renamed
+			const needsMove = currentFolder !== targetFolder;
+			const needsRename = currentFileName !== desiredFileName;
+			
+			if (needsMove || needsRename) {
+				// Remove old path from set and add new path
+				existingSet.delete(path);
+				const newPath = resolveAvailablePath(targetFolder, desiredFileName, existingSet);
+				
+				// Rename/move the file and update content
+				await input.vault.rename(path, newPath);
+				await input.vault.write(newPath, input.markdown);
+				return {action: 'renamed', path: newPath, oldPath: path};
+			}
+
+			// Same location and filename, just update content
 			await input.vault.write(path, input.markdown);
 			return {action: 'updated', path};
 		}
 	}
 
-	const initialFileName = buildPlaudFilename({
-		filenamePattern: input.filenamePattern,
-		date: input.date,
-		title: input.title
-	});
-	const path = resolveAvailablePath(folder, initialFileName, existingSet);
+	const path = resolveAvailablePath(targetFolder, desiredFileName, existingSet);
 
 	await input.vault.create(path, input.markdown);
 	return {action: 'created', path};
