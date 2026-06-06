@@ -4,7 +4,7 @@ import {type PlaudPluginSettings, normalizeSettings, toPersistedSettings} from '
 import {PlaudSettingTab} from './settings';
 import {createPlaudSyncRuntime, type PlaudSyncRuntime, type SyncTrigger} from './sync-runtime';
 import {createObsidianPlaudApiClient} from './plaud-api-obsidian';
-import {getPlaudToken} from './secret-store';
+import {getPlaudToken, setPlaudToken} from './secret-store';
 import {normalizePlaudDetail} from './plaud-normalizer';
 import {renderPlaudMarkdown} from './plaud-renderer';
 import {isTrashedFile, runPlaudSync, type PlaudSyncSummary} from './plaud-sync';
@@ -24,19 +24,19 @@ function toErrorMessage(error: unknown): string {
 function toActionableMessage(error: unknown): string {
 	if (error instanceof PlaudApiError) {
 		if (error.category === 'auth') {
-			return 'authentication failed. Re-save your Plaud token in settings.';
+			return 'Authentication failed. Run Plaud CLI login again, then save a fresh access token or tokens.json in settings.';
 		}
 		if (error.category === 'rate_limit') {
-			return 'rate limited by Plaud API. Wait briefly and retry.';
+			return 'Rate limited by Plaud API. Wait briefly and retry.';
 		}
 		if (error.category === 'network') {
-			return 'network error. Check your connection and retry.';
+			return 'Network error. Check your connection and retry.';
 		}
 		if (error.category === 'server') {
 			return 'Plaud API is temporarily unavailable. Retry shortly.';
 		}
 		if (error.category === 'invalid_response') {
-			return 'unexpected API response format. Retry and inspect logs if it persists.';
+			return 'Unexpected API response format. Retry and inspect logs if it persists.';
 		}
 	}
 
@@ -82,22 +82,23 @@ export default class PlaudSyncPlugin extends Plugin {
 	async validatePlaudToken(): Promise<void> {
 		const token = await getPlaudToken(this.app);
 		if (!token) {
-			new Notice('Plaud token missing. Configure it in settings before validation.');
+			new Notice('Plaud authorization missing. Configure it in settings before validation.');
 			return;
 		}
 
 		try {
 			const api = createObsidianPlaudApiClient({
 				apiDomain: this.settings.apiDomain,
-				token
+				token,
+				saveToken: async (nextToken) => setPlaudToken(this.app, nextToken)
 			});
 
 			const files = await this.retryApiCall('validate_token.list_files', async () => api.listFiles());
 			const activeCount = files.filter((file) => !isTrashedFile(file)).length;
-			new Notice(`Plaud token is valid. Active recordings visible: ${activeCount}.`);
+			new Notice(`Plaud authorization is valid. Active recordings visible: ${activeCount}.`);
 		} catch (error) {
 			this.logFailure('validate_token_failed', error);
-			new Notice(`Plaud token validation failed: ${toActionableMessage(error)}`);
+			new Notice(`Plaud authorization validation failed: ${toActionableMessage(error)}`);
 		}
 	}
 
@@ -130,12 +131,13 @@ export default class PlaudSyncPlugin extends Plugin {
 	private async executeSyncBatch(): Promise<PlaudSyncSummary> {
 		const token = await getPlaudToken(this.app);
 		if (!token) {
-			throw new Error('Plaud token missing. Configure it in settings before syncing.');
+			throw new Error('Plaud authorization missing. Configure it in settings before syncing.');
 		}
 
 		const api = createObsidianPlaudApiClient({
 			apiDomain: this.settings.apiDomain,
-			token
+			token,
+			saveToken: async (nextToken) => setPlaudToken(this.app, nextToken)
 		});
 		const resilientApi: PlaudApiClient = {
 			listFiles: async () => this.retryApiCall('sync.list_files', async () => api.listFiles()),

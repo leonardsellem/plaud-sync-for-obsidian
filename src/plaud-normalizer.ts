@@ -33,6 +33,19 @@ function asNonNegativeNumber(value: unknown): number {
 	return Math.floor(value);
 }
 
+function asTimestampMs(value: unknown): number {
+	if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+		return Math.floor(value);
+	}
+
+	if (typeof value === 'string' && value.trim().length > 0) {
+		const parsed = Date.parse(value);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+	}
+
+	return 0;
+}
+
 function firstNonEmptyString(values: unknown[]): string {
 	for (const value of values) {
 		const next = asString(value);
@@ -53,6 +66,21 @@ function extractSummary(detail: Record<string, unknown>): string {
 
 	if (directSummary) {
 		return directSummary;
+	}
+
+	const noteList = Array.isArray(detail.note_list) ? detail.note_list : [];
+	for (const item of noteList) {
+		if (!isRecord(item)) {
+			continue;
+		}
+
+		const dataType = firstNonEmptyString([item.data_type, item.type, item.name]).toLowerCase();
+		if (dataType === 'auto_sum_note' || dataType.includes('summary')) {
+			const content = firstNonEmptyString([item.data_content, item.content, item.value, item.text]);
+			if (content) {
+				return content;
+			}
+		}
 	}
 
 	const preDownloadList = Array.isArray(detail.pre_download_content_list)
@@ -190,7 +218,45 @@ function normalizeTranscriptLine(entry: unknown): string {
 	if (!text) {
 		return '';
 	}
+
+	const startTime = asNonNegativeNumber(entry.start_time);
+	const endTime = asNonNegativeNumber(entry.end_time);
+	if (startTime > 0 || endTime > 0) {
+		return `[${formatTranscriptTime(startTime)} - ${formatTranscriptTime(endTime)}] ${speaker}: ${text}`;
+	}
+
 	return `${speaker}: ${text}`;
+}
+
+function formatTranscriptTime(ms: number): string {
+	const totalSeconds = Math.floor(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	const seconds = totalSeconds % 60;
+	const minuteText = minutes < 10 ? `0${minutes}` : String(minutes);
+	const secondText = seconds < 10 ? `0${seconds}` : String(seconds);
+	return `${minuteText}:${secondText}`;
+}
+
+function parseTranscriptContent(content: string): string {
+	if (!content) {
+		return '';
+	}
+
+	try {
+		const parsed = JSON.parse(content) as unknown;
+		if (Array.isArray(parsed)) {
+			const lines = parsed
+				.map((entry) => normalizeTranscriptLine(entry))
+				.filter((line) => line.length > 0);
+			if (lines.length > 0) {
+				return lines.join('\n');
+			}
+		}
+	} catch {
+		// Raw transcript text is accepted below.
+	}
+
+	return content;
 }
 
 function extractTranscript(detail: Record<string, unknown>): string {
@@ -198,6 +264,24 @@ function extractTranscript(detail: Record<string, unknown>): string {
 	const directText = firstNonEmptyString([transResult.full_text, detail.full_text, detail.transcript_text]);
 	if (directText) {
 		return directText;
+	}
+
+	const sourceList = Array.isArray(detail.source_list) ? detail.source_list : [];
+	for (const item of sourceList) {
+		if (!isRecord(item)) {
+			continue;
+		}
+
+		const dataType = firstNonEmptyString([item.data_type, item.type, item.name]).toLowerCase();
+		if (dataType !== 'transaction' && !dataType.includes('transcript')) {
+			continue;
+		}
+
+		const content = firstNonEmptyString([item.data_content, item.content, item.value, item.text]);
+		const transcript = parseTranscriptContent(content);
+		if (transcript) {
+			return transcript;
+		}
 	}
 
 	const transcriptArrays: unknown[] = [
@@ -229,13 +313,15 @@ export function normalizePlaudDetail(raw: unknown): NormalizedPlaudDetail {
 
 	const id = firstNonEmptyString([detail.id, detail.file_id]) || 'unknown';
 	const fileId = firstNonEmptyString([detail.file_id, detail.id]) || 'unknown';
-	const title = firstNonEmptyString([detail.file_name, detail.filename, detail.title]);
+	const title = firstNonEmptyString([detail.file_name, detail.name, detail.filename, detail.title]);
 
 	return {
 		id,
 		fileId,
 		title,
-		startAtMs: asNonNegativeNumber(detail.start_time),
+		startAtMs: asTimestampMs(detail.start_time)
+			|| asTimestampMs(detail.start_at)
+			|| asTimestampMs(detail.created_at),
 		durationMs: asNonNegativeNumber(detail.duration),
 		summary: extractSummary(detail),
 		highlights: extractHighlights(detail),

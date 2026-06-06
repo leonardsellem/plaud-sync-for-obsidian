@@ -50,6 +50,40 @@ test('extracts summary from known pre_download_content_list fallback variants', 
   assert.equal(normalized.summary, 'Abstract summary');
 });
 
+test('normalizes official Plaud Developer API detail payload', () => {
+  const normalized = normalizePlaudDetail({
+    id: 'official-1',
+    name: 'Daily standup',
+    created_at: '2026-05-01T09:00:00.000Z',
+    start_at: '2026-05-01T09:05:00.000Z',
+    duration: 120000,
+    source_list: [
+      {
+        data_type: 'transaction',
+        data_content: JSON.stringify([
+          {start_time: 0, end_time: 2000, speaker: 'Ada', content: 'Ship the sync fix.'},
+          {start_time: 2000, end_time: 4000, speaker: 'Ben', content: 'I will test it.'}
+        ])
+      }
+    ],
+    note_list: [
+      {
+        data_type: 'auto_sum_note',
+        data_content: '# Summary\n\nThe team discussed the sync fix.'
+      }
+    ]
+  });
+
+  assert.equal(normalized.id, 'official-1');
+  assert.equal(normalized.fileId, 'official-1');
+  assert.equal(normalized.title, 'Daily standup');
+  assert.equal(normalized.startAtMs, Date.parse('2026-05-01T09:05:00.000Z'));
+  assert.equal(normalized.durationMs, 120000);
+  assert.match(normalized.summary, /sync fix/);
+  assert.match(normalized.transcript, /\[00:00 - 00:02\] Ada: Ship the sync fix\./);
+  assert.match(normalized.transcript, /\[00:02 - 00:04\] Ben: I will test it\./);
+});
+
 test('extracts summary and highlights from pre_download_content_list data_id/data_content variants', () => {
   const normalized = normalizePlaudDetail({
     id: 'legacy-pre',
