@@ -53,6 +53,20 @@ function normalizeTimestampMs(value: unknown): number {
 	return Math.floor(value);
 }
 
+function parseTimestampMs(value: unknown): number {
+	const numeric = normalizeTimestampMs(value);
+	if (numeric > 0) {
+		return numeric;
+	}
+
+	if (typeof value === 'string' && value.trim().length > 0) {
+		const parsed = Date.parse(value);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+	}
+
+	return 0;
+}
+
 function normalizeBoolean(value: unknown): boolean {
 	if (typeof value === 'boolean') {
 		return value;
@@ -105,7 +119,9 @@ export function shouldSyncFile(summary: PlaudFileSummary, lastSyncAtMs: number):
 		return true;
 	}
 
-	const startAtMs = normalizeTimestampMs(summary.start_time);
+	const startAtMs = parseTimestampMs(summary.start_time)
+		|| parseTimestampMs(summary.start_at)
+		|| parseTimestampMs(summary.created_at);
 	if (startAtMs === 0) {
 		return true;
 	}

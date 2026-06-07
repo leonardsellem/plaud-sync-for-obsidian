@@ -48,7 +48,7 @@ export async function getPlaudToken(host: SecretStoreHost): Promise<string | nul
 export async function setPlaudToken(host: SecretStoreHost, token: string): Promise<void> {
 	const normalizedToken = normalizeToken(token);
 	if (!normalizedToken) {
-		throw new Error('Plaud token cannot be empty. Paste a valid token string.');
+		throw new Error('Plaud authorization cannot be empty. Paste a valid token string.');
 	}
 
 	if (hasSecretApi(host)) {

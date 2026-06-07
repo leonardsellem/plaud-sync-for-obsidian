@@ -25,7 +25,7 @@ test('default settings expose full Plaud sync schema', () => {
     'updateExisting'
   ]);
 
-  assert.equal(DEFAULT_SETTINGS.apiDomain, 'https://api.plaud.ai');
+  assert.equal(DEFAULT_SETTINGS.apiDomain, 'https://platform.plaud.ai/developer/api');
   assert.equal(DEFAULT_SETTINGS.syncFolder, 'Plaud');
   assert.equal(DEFAULT_SETTINGS.syncOnStartup, true);
   assert.equal(DEFAULT_SETTINGS.updateExisting, true);
@@ -59,6 +59,22 @@ test('normalizeSettings protects against malformed persisted values', () => {
   });
 
   assert.deepEqual(merged, DEFAULT_SETTINGS);
+});
+
+test('normalizeSettings migrates the old reverse-engineered API default', () => {
+ const merged = normalizeSettings({
+    apiDomain: 'https://api.plaud.ai'
+  });
+
+  assert.equal(merged.apiDomain, DEFAULT_SETTINGS.apiDomain);
+});
+
+test('normalizeSettings migrates the old reverse-engineered EU API domain', () => {
+  const merged = normalizeSettings({
+    apiDomain: 'https://api-euc1.plaud.ai'
+  });
+
+  assert.equal(merged.apiDomain, DEFAULT_SETTINGS.apiDomain);
 });
 
 test('toPersistedSettings preserves explicit lastSyncAtMs checkpoint semantics', () => {

@@ -16,15 +16,15 @@ export class PlaudSettingTab extends PluginSettingTab {
 		containerEl.empty();
 
 		const tokenStatusSetting = new Setting(containerEl)
-			.setName('Plaud token status')
-			.setDesc('Checking token status...');
+			.setName('Plaud authorization status')
+			.setDesc('Checking authorization status...');
 
 		new Setting(containerEl)
-			.setName('Plaud token')
-			.setDesc('Stored in Obsidian secret storage when available.')
+			.setName('Plaud authorization token')
+			.setDesc('Run Plaud CLI login, then paste access_token or the full ~/.plaud/tokens.json JSON. Full JSON enables refresh.')
 			.addText((text) => {
 				text.inputEl.type = 'password';
-				text.setPlaceholder('Paste plaud token');
+				text.setPlaceholder('Paste access_token or tokens.json');
 
 				void getPlaudToken(this.app).then((token) => {
 					text.setValue(token ?? '');
@@ -35,16 +35,16 @@ export class PlaudSettingTab extends PluginSettingTab {
 					if (!token) {
 						await clearPlaudToken(this.app);
 						await this.refreshTokenStatus(tokenStatusSetting);
-						new Notice('Plaud token cleared. Paste a token to enable API sync.');
+						new Notice('Plaud authorization cleared. Paste a token to enable API sync.');
 						return;
 					}
 
 					try {
 						await setPlaudToken(this.app, token);
 						await this.refreshTokenStatus(tokenStatusSetting);
-						new Notice('Plaud token saved.');
+						new Notice('Plaud authorization saved.');
 					} catch (error) {
-						const message = error instanceof Error ? error.message : 'Failed to save Plaud token.';
+						const message = error instanceof Error ? error.message : 'Failed to save Plaud authorization.';
 						new Notice(message);
 					}
 				});
@@ -54,7 +54,7 @@ export class PlaudSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('API domain')
-			.setDesc('Base endpoint for plaud requests.')
+			.setDesc('Base endpoint for sync requests.')
 			.addText((text) => text
 				.setPlaceholder(DEFAULT_SETTINGS.apiDomain)
 				.setValue(this.plugin.settings.apiDomain)
@@ -123,8 +123,8 @@ export class PlaudSettingTab extends PluginSettingTab {
 		const token = await getPlaudToken(this.app);
 		statusSetting.setDesc(
 			token
-				? 'Plaud token configured. Use Validate token command to confirm access.'
-				: 'Plaud token missing. Paste your token above to enable sync.'
+				? 'Plaud authorization configured. Use Validate token command to confirm access.'
+				: 'Plaud authorization missing. Paste your token above to enable sync.'
 		);
 	}
 }

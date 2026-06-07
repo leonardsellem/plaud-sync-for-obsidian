@@ -8,7 +8,7 @@ export interface PlaudPluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PlaudPluginSettings = {
-	apiDomain: 'https://api.plaud.ai',
+	apiDomain: 'https://platform.plaud.ai/developer/api',
 	syncFolder: 'Plaud',
 	syncOnStartup: true,
 	updateExisting: true,
@@ -29,6 +29,17 @@ function readString(value: unknown, fallback: string): string {
 	return trimmed.length > 0 ? trimmed : fallback;
 }
 
+function readApiDomain(value: unknown): string {
+	const apiDomain = readString(value, DEFAULT_SETTINGS.apiDomain);
+	const normalized = apiDomain.replace(/\/+$/, '').toLowerCase();
+
+	if (normalized === 'https://api.plaud.ai' || normalized === 'https://api-euc1.plaud.ai') {
+		return DEFAULT_SETTINGS.apiDomain;
+	}
+
+	return apiDomain;
+}
+
 function readBoolean(value: unknown, fallback: boolean): boolean {
 	return typeof value === 'boolean' ? value : fallback;
 }
@@ -45,7 +56,7 @@ export function normalizeSettings(raw: unknown): PlaudPluginSettings {
 	const persisted = isRecord(raw) ? raw : {};
 
 	return {
-		apiDomain: readString(persisted.apiDomain, DEFAULT_SETTINGS.apiDomain),
+		apiDomain: readApiDomain(persisted.apiDomain),
 		syncFolder: readString(persisted.syncFolder, DEFAULT_SETTINGS.syncFolder),
 		syncOnStartup: readBoolean(persisted.syncOnStartup, DEFAULT_SETTINGS.syncOnStartup),
 		updateExisting: readBoolean(persisted.updateExisting, DEFAULT_SETTINGS.updateExisting),
