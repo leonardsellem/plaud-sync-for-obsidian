@@ -3,6 +3,8 @@ export interface PlaudPluginSettings {
 	syncFolder: string;
 	syncOnStartup: boolean;
 	updateExisting: boolean;
+	includeSummary: boolean;
+	includeHighlights: boolean;
 	filenamePattern: string;
 	lastSyncAtMs: number;
 }
@@ -12,6 +14,8 @@ export const DEFAULT_SETTINGS: PlaudPluginSettings = {
 	syncFolder: 'Plaud',
 	syncOnStartup: true,
 	updateExisting: true,
+	includeSummary: true,
+	includeHighlights: true,
 	filenamePattern: 'plaud-{date}-{title}',
 	lastSyncAtMs: 0
 };
@@ -49,6 +53,8 @@ export function normalizeSettings(raw: unknown): PlaudPluginSettings {
 		syncFolder: readString(persisted.syncFolder, DEFAULT_SETTINGS.syncFolder),
 		syncOnStartup: readBoolean(persisted.syncOnStartup, DEFAULT_SETTINGS.syncOnStartup),
 		updateExisting: readBoolean(persisted.updateExisting, DEFAULT_SETTINGS.updateExisting),
+		includeSummary: readBoolean(persisted.includeSummary, DEFAULT_SETTINGS.includeSummary),
+		includeHighlights: readBoolean(persisted.includeHighlights, DEFAULT_SETTINGS.includeHighlights),
 		filenamePattern: readString(persisted.filenamePattern, DEFAULT_SETTINGS.filenamePattern),
 		lastSyncAtMs: readTimestampMs(persisted.lastSyncAtMs, DEFAULT_SETTINGS.lastSyncAtMs)
 	};

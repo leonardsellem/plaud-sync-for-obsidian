@@ -67,6 +67,8 @@ Open **Settings → Community plugins → Plaud Sync**:
 | Filename pattern | `plaud-{date}-{title}` | Pattern for new note filenames (`{date}` and `{title}` are replaced) |
 | Sync on startup | `true` | Automatically sync when Obsidian starts |
 | Update existing notes | `true` | Overwrite notes that already exist (matched by `file_id`) |
+| Include summary | `true` | Add the AI `## Summary` section to synced notes; disable to keep only the transcript |
+| Include highlights | `true` | Add the AI `## Highlights` section to synced notes; disable to keep only the transcript |
 
 ## Usage
 

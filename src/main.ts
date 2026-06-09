@@ -167,7 +167,10 @@ export default class PlaudSyncPlugin extends Plugin {
 				await this.saveSettings();
 			},
 			normalizeDetail: normalizePlaudDetail,
-			renderMarkdown: renderPlaudMarkdown,
+			renderMarkdown: (detail) => renderPlaudMarkdown(detail, {
+				includeSummary: this.settings.includeSummary,
+				includeHighlights: this.settings.includeHighlights
+			}),
 			upsertNote: upsertPlaudNote
 		});
 	}

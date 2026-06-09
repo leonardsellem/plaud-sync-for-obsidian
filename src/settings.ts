@@ -95,6 +95,26 @@ export class PlaudSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
+			.setName('Include summary')
+			.setDesc('Add the summary section to synced notes; disable to keep only the transcript.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.includeSummary)
+				.onChange(async (value) => {
+					this.plugin.settings.includeSummary = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
+			.setName('Include highlights')
+			.setDesc('Add the highlights section to synced notes; disable to keep only the transcript.')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.includeHighlights)
+				.onChange(async (value) => {
+					this.plugin.settings.includeHighlights = value;
+					await this.plugin.saveSettings();
+				}));
+
+		new Setting(containerEl)
 			.setName('Filename pattern')
 			.setDesc('Pattern used for new synced files.')
 			.addText((text) => text

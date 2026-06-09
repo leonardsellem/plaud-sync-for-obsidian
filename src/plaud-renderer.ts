@@ -31,14 +31,27 @@ function renderHighlights(highlights: string[]): string {
 	return highlights.map((highlight) => `- ${highlight}`).join('\n');
 }
 
-export function renderPlaudMarkdown(detail: NormalizedPlaudDetail): string {
+export interface RenderOptions {
+	includeSummary: boolean;
+	includeHighlights: boolean;
+}
+
+const DEFAULT_RENDER_OPTIONS: RenderOptions = {
+	includeSummary: true,
+	includeHighlights: true
+};
+
+export function renderPlaudMarkdown(
+	detail: NormalizedPlaudDetail,
+	options: RenderOptions = DEFAULT_RENDER_OPTIONS
+): string {
 	const title = normalizeTitle(detail.title);
 	const date = formatDate(detail.startAtMs);
 	const duration = formatDuration(detail.durationMs);
 	const summary = detail.summary.trim() || 'No summary available.';
 	const transcript = detail.transcript.trim() || 'No transcript available.';
 
-	return [
+	const lines: string[] = [
 		'---',
 		'source: plaud',
 		'type: recording',
@@ -49,15 +62,18 @@ export function renderPlaudMarkdown(detail: NormalizedPlaudDetail): string {
 		'---',
 		'',
 		`# ${title}`,
-		'',
-		'## Summary',
-		summary,
-		'',
-		'## Highlights',
-		renderHighlights(detail.highlights),
-		'',
-		'## Transcript',
-		transcript,
 		''
-	].join('\n');
+	];
+
+	if (options.includeSummary) {
+		lines.push('## Summary', summary, '');
+	}
+
+	if (options.includeHighlights) {
+		lines.push('## Highlights', renderHighlights(detail.highlights), '');
+	}
+
+	lines.push('## Transcript', transcript, '');
+
+	return lines.join('\n');
 }

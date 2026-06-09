@@ -48,6 +48,34 @@ test('renders required body sections in order', () => {
   assert.match(markdown, /Speaker A: Hello/);
 });
 
+test('omits AI note sections when both toggles are disabled', () => {
+  const markdown = renderPlaudMarkdown(sampleDetail, {
+    includeSummary: false,
+    includeHighlights: false
+  });
+
+  assert.equal(markdown.includes('## Summary'), false);
+  assert.equal(markdown.includes('## Highlights'), false);
+  assert.match(markdown, /## Transcript/);
+  assert.match(markdown, /Speaker A: Hello/);
+});
+
+test('renders only the enabled AI note sections', () => {
+  const summaryOnly = renderPlaudMarkdown(sampleDetail, {
+    includeSummary: true,
+    includeHighlights: false
+  });
+  assert.match(summaryOnly, /## Summary/);
+  assert.equal(summaryOnly.includes('## Highlights'), false);
+
+  const highlightsOnly = renderPlaudMarkdown(sampleDetail, {
+    includeSummary: false,
+    includeHighlights: true
+  });
+  assert.equal(highlightsOnly.includes('## Summary'), false);
+  assert.match(highlightsOnly, /## Highlights/);
+});
+
 test('rendering is deterministic for identical input', () => {
   const first = renderPlaudMarkdown(sampleDetail);
   const second = renderPlaudMarkdown(sampleDetail);
