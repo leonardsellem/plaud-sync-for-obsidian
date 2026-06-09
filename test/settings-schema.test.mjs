@@ -19,6 +19,8 @@ test('default settings expose full Plaud sync schema', () => {
   assert.deepEqual(Object.keys(DEFAULT_SETTINGS).sort(), [
     'apiDomain',
     'filenamePattern',
+    'includeHighlights',
+    'includeSummary',
     'lastSyncAtMs',
     'syncFolder',
     'syncOnStartup',
@@ -29,6 +31,8 @@ test('default settings expose full Plaud sync schema', () => {
   assert.equal(DEFAULT_SETTINGS.syncFolder, 'Plaud');
   assert.equal(DEFAULT_SETTINGS.syncOnStartup, true);
   assert.equal(DEFAULT_SETTINGS.updateExisting, true);
+  assert.equal(DEFAULT_SETTINGS.includeSummary, true);
+  assert.equal(DEFAULT_SETTINGS.includeHighlights, true);
   assert.equal(DEFAULT_SETTINGS.filenamePattern, 'plaud-{date}-{title}');
   assert.equal(DEFAULT_SETTINGS.lastSyncAtMs, 0);
 });
@@ -46,6 +50,18 @@ test('normalizeSettings merges persisted partial values with defaults', () => {
   assert.equal(merged.updateExisting, DEFAULT_SETTINGS.updateExisting);
   assert.equal(merged.filenamePattern, DEFAULT_SETTINGS.filenamePattern);
   assert.equal(merged.lastSyncAtMs, 1730000000123);
+  assert.equal(merged.includeSummary, DEFAULT_SETTINGS.includeSummary);
+  assert.equal(merged.includeHighlights, DEFAULT_SETTINGS.includeHighlights);
+});
+
+test('normalizeSettings honours explicit AI note section toggles', () => {
+  const merged = normalizeSettings({
+    includeSummary: false,
+    includeHighlights: false
+  });
+
+  assert.equal(merged.includeSummary, false);
+  assert.equal(merged.includeHighlights, false);
 });
 
 test('normalizeSettings protects against malformed persisted values', () => {
