@@ -24,7 +24,7 @@ function toErrorMessage(error: unknown): string {
 function toActionableMessage(error: unknown): string {
 	if (error instanceof PlaudApiError) {
 		if (error.category === 'auth') {
-			return 'authentication failed. Re-save your Plaud token in settings.';
+			return 'authentication failed: your Plaud token is invalid or expired. Extract a fresh token (see README) and re-save it in settings.';
 		}
 		if (error.category === 'rate_limit') {
 			return 'rate limited by Plaud API. Wait briefly and retry.';

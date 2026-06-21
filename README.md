@@ -42,18 +42,22 @@ Restart Obsidian and enable **Plaud Sync** under **Settings → Community plugin
 
 ## Obtaining your token
 
-Plaud has no official API or developer portal. The token is a JWT session cookie stored in your browser when you use the Plaud web app.
+Plaud has no official API or developer portal. The token is the short-lived `Bearer` access token the web app sends on every API request. (Older builds of this plugin told you to read `localStorage.getItem("tokenstr")` — Plaud has since removed that key, and the `frillSsoToken` value you may find in `localStorage` is for the feedback widget, **not** the API. Grab the live request header instead.)
 
 1. Open [web.plaud.ai](https://web.plaud.ai/) and log in
-2. Open your browser's Developer Tools (`F12` or `Cmd+Opt+I`)
-3. Go to the **Console** tab and run:
-   ```js
-   localStorage.getItem("tokenstr")
-   ```
-4. Copy the full string (starts with `bearer eyJ...`)
-5. In Obsidian, open **Settings → Plaud Sync** and paste it into the **Plaud token** field
+2. Open Developer Tools (`F12` or `Cmd+Opt+I`) and select the **Network** tab
+3. Type `simple` in the Network filter box, then reload the page (`Cmd+R` / `Ctrl+R`)
+4. Click the request named **`web`** (`…/file/simple/web`) → **Headers** → **Request Headers**
+5. Copy the full value of the **`authorization`** header (starts with `Bearer eyJ...`)
+6. In Obsidian, open **Settings → Plaud Sync** and paste it into the **Plaud token** field (the leading `Bearer ` is optional — the plugin adds it)
 
-The token is long-lived (~10 months) but will eventually expire. When it does, repeat these steps.
+Prefer the console? Paste this one-liner, then click around the app (or reload) and copy the value it logs:
+
+```js
+(()=>{const L=(s,v)=>console.log('[plaud '+s+'] '+v);const of=window.fetch;window.fetch=function(i,init){try{const h=init&&init.headers;const a=h&&(typeof h.get==='function'?h.get('authorization'):h.Authorization||h.authorization);if(a)L('fetch',a)}catch(e){}return of.apply(this,arguments)};const o=XMLHttpRequest.prototype.setRequestHeader;XMLHttpRequest.prototype.setRequestHeader=function(n,v){if(/^authorization$/i.test(n))L('xhr',v);return o.apply(this,arguments)};console.log('Armed - reload the file list')})()
+```
+
+The access token is short-lived (it expires after roughly a day), so when sync starts failing with an authentication error, repeat these steps to grab a fresh one.
 
 ## Configuration
 
