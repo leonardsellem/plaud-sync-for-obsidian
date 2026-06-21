@@ -108,12 +108,29 @@ function mapStatusCategory(status: number): PlaudApiErrorCategory {
 	return 'network';
 }
 
+function isAuthFailureEnvelope(envelope: PlaudEnvelope<unknown>): boolean {
+	// Plaud rejects a bad/expired/wrong token with HTTP 200 and an in-body
+	// status code (e.g. -3900 "invalid auth header"). Treat those as auth
+	// failures rather than malformed responses so the user gets an actionable
+	// "re-save your token" message instead of "retry".
+	if (envelope.status === -3900) {
+		return true;
+	}
+
+	const msg = typeof envelope.msg === 'string' ? envelope.msg.toLowerCase() : '';
+	return /(auth|token|unauthor|forbidden|not logged|sign ?in|log ?in)/.test(msg);
+}
+
 function assertSuccessStatusIfPresent(envelope: PlaudEnvelope<unknown>): void {
 	if (!('status' in envelope)) {
 		return;
 	}
 
 	if (!isSuccessStatus(envelope.status)) {
+		if (isAuthFailureEnvelope(envelope)) {
+			throw new PlaudApiError('auth', toErrorMessage(envelope.msg, 'Plaud authentication failed. Re-save a fresh token.'));
+		}
+
 		throw new PlaudApiError('invalid_response', toErrorMessage(envelope.msg, 'Plaud API returned non-success status.'));
 	}
 }

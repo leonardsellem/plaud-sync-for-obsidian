@@ -152,6 +152,19 @@ test('maps invalid response shape to invalid_response category', async () => {
   );
 });
 
+test('maps plaud auth-rejection envelope (HTTP 200, status -3900) to auth category', async () => {
+  const client = createPlaudApiClient({
+    apiDomain: 'https://api.plaud.ai',
+    token: 'tok_123',
+    request: async () => ({status: 200, json: {status: -3900, msg: 'invalid auth header'}})
+  });
+
+  await assert.rejects(
+    () => client.listFiles(),
+    (error) => error instanceof PlaudApiError && error.category === 'auth'
+  );
+});
+
 test('maps network exception to network category', async () => {
   const client = createPlaudApiClient({
     apiDomain: 'https://api.plaud.ai',
