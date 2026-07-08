@@ -25,7 +25,7 @@ test('default settings expose full Plaud sync schema', () => {
     'updateExisting'
   ]);
 
-  assert.equal(DEFAULT_SETTINGS.apiDomain, 'https://api.plaud.ai');
+  assert.equal(DEFAULT_SETTINGS.apiDomain, 'https://api-euc1.plaud.ai');
   assert.equal(DEFAULT_SETTINGS.syncFolder, 'Plaud');
   assert.equal(DEFAULT_SETTINGS.syncOnStartup, true);
   assert.equal(DEFAULT_SETTINGS.updateExisting, true);

@@ -54,7 +54,7 @@ export class PlaudSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('API domain')
-			.setDesc('Base endpoint for plaud requests.')
+			.setDesc('Regional Plaud host. Auto-detected from your token; only change it if detection fails (EU: api-euc1, US: api-use1, APAC: api-apse1).')
 			.addText((text) => text
 				.setPlaceholder(DEFAULT_SETTINGS.apiDomain)
 				.setValue(this.plugin.settings.apiDomain)
