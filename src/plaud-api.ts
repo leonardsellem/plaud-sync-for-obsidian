@@ -54,7 +54,22 @@ export interface CreatePlaudApiClientOptions {
 	apiDomain: string;
 	token: string;
 	request: PlaudRequestFn;
+	// Called once the working regional host has been resolved (either the
+	// configured one or a fallback). Lets the caller persist it so subsequent
+	// sessions skip region probing. Invoked only when the host actually differs
+	// from the configured one is not required — callers can no-op on same value.
+	onHostResolved?: (resolvedDomain: string) => void;
 }
+
+// Plaud serves user-scoped endpoints from region-specific hosts; the account's
+// region is baked into the JWT, and calling the wrong host returns an envelope
+// with `msg: "user region mismatch"`. There is no global host, so the client
+// probes the known regional hosts and sticks to the one that accepts the token.
+export const PLAUD_REGION_HOSTS = [
+	'https://api-euc1.plaud.ai',
+	'https://api-use1.plaud.ai',
+	'https://api-apse1.plaud.ai'
+];
 
 function normalizeDomain(domain: string): string {
 	return domain.trim().replace(/\/+$/, '');
@@ -63,6 +78,20 @@ function normalizeDomain(domain: string): string {
 function normalizeToken(token: string): string {
 	const trimmed = token.trim();
 	return trimmed.replace(/^bearer\s+/i, '');
+}
+
+// The reverse-engineered `/file/simple/web` endpoint now requires explicit
+// listing parameters; omitting them yields a non-success envelope that surfaces
+// as `invalid_response`. Values mirror the Plaud web app request.
+function buildListFilesQuery(): string {
+	const params = new URLSearchParams({
+		skip: '0',
+		limit: '99999',
+		is_trash: '0',
+		sort_by: 'edit_time',
+		is_desc: 'true'
+	});
+	return params.toString();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,6 +135,15 @@ function mapStatusCategory(status: number): PlaudApiErrorCategory {
 		return 'server';
 	}
 	return 'network';
+}
+
+function isRegionMismatch(json: unknown): boolean {
+	if (!isRecord(json)) {
+		return false;
+	}
+
+	const msg = typeof json.msg === 'string' ? json.msg.toLowerCase() : '';
+	return msg.includes('region mismatch') || msg.includes('region_mismatch');
 }
 
 function assertSuccessStatusIfPresent(envelope: PlaudEnvelope<unknown>): void {
@@ -213,35 +251,81 @@ function extractDetailPayload(json: unknown): PlaudFileDetail {
 	return normalizeFileDetail(json);
 }
 
+function buildCandidateHosts(configuredDomain: string): string[] {
+	const hosts: string[] = [];
+	const seen = new Set<string>();
+	for (const host of [configuredDomain, ...PLAUD_REGION_HOSTS]) {
+		const normalized = normalizeDomain(host);
+		if (normalized && !seen.has(normalized)) {
+			seen.add(normalized);
+			hosts.push(normalized);
+		}
+	}
+	return hosts;
+}
+
 export function createPlaudApiClient(options: CreatePlaudApiClientOptions): PlaudApiClient {
 	const request = options.request;
-	const apiDomain = normalizeDomain(options.apiDomain);
+	const configuredDomain = normalizeDomain(options.apiDomain);
 	const token = normalizeToken(options.token);
+	const candidateHosts = buildCandidateHosts(configuredDomain);
+	const authHeaders = {Authorization: `Bearer ${token}`};
+
+	// The account's region is fixed by its JWT; once a host accepts the token we
+	// reuse it for every later call instead of re-probing.
+	let resolvedHost: string | null = null;
+
+	async function fetchFromHost(host: string, path: string): Promise<unknown> {
+		return requestJson(request, {url: `${host}${path}`, method: 'GET', headers: authHeaders, throw: false});
+	}
+
+	// Resolves the working regional host on the first call, then serves all
+	// subsequent calls directly from it. On the initial probe, a "user region
+	// mismatch" envelope (or any transport error against a wrong host) rotates to
+	// the next candidate; only if none accept the token do we surface an error.
+	async function fetchWithRegion(path: string): Promise<unknown> {
+		if (resolvedHost) {
+			return fetchFromHost(resolvedHost, path);
+		}
+
+		let lastError: unknown = null;
+		for (const host of candidateHosts) {
+			let json: unknown;
+			try {
+				json = await fetchFromHost(host, path);
+			} catch (error) {
+				lastError = error;
+				continue;
+			}
+
+			if (isRegionMismatch(json)) {
+				lastError = new PlaudApiError('auth', 'Plaud reported a user region mismatch for this host.');
+				continue;
+			}
+
+			resolvedHost = host;
+			if (host !== configuredDomain) {
+				options.onHostResolved?.(host);
+			}
+			return json;
+		}
+
+		if (lastError instanceof PlaudApiError) {
+			throw lastError;
+		}
+		throw new PlaudApiError('auth', 'No Plaud regional host accepted this token. Verify the token and your account region.', {
+			cause: lastError
+		});
+	}
 
 	return {
 		async listFiles(): Promise<PlaudFileSummary[]> {
-			const json = await requestJson(request, {
-				url: `${apiDomain}/file/simple/web`,
-				method: 'GET',
-				headers: {
-					Authorization: `Bearer ${token}`
-				},
-				throw: false
-			});
-
+			const json = await fetchWithRegion(`/file/simple/web?${buildListFilesQuery()}`);
 			return extractListPayload(json);
 		},
 
 		async getFileDetail(fileId: string): Promise<PlaudFileDetail> {
-			const json = await requestJson(request, {
-				url: `${apiDomain}/file/detail/${encodeURIComponent(fileId)}`,
-				method: 'GET',
-				headers: {
-					Authorization: `Bearer ${token}`
-				},
-				throw: false
-			});
-
+			const json = await fetchWithRegion(`/file/detail/${encodeURIComponent(fileId)}`);
 			return extractDetailPayload(json);
 		}
 	};

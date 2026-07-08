@@ -89,7 +89,10 @@ export default class PlaudSyncPlugin extends Plugin {
 		try {
 			const api = createObsidianPlaudApiClient({
 				apiDomain: this.settings.apiDomain,
-				token
+				token,
+				onHostResolved: (resolvedDomain) => {
+					void this.persistResolvedApiDomain(resolvedDomain);
+				}
 			});
 
 			const files = await this.retryApiCall('validate_token.list_files', async () => api.listFiles());
@@ -135,7 +138,10 @@ export default class PlaudSyncPlugin extends Plugin {
 
 		const api = createObsidianPlaudApiClient({
 			apiDomain: this.settings.apiDomain,
-			token
+			token,
+			onHostResolved: (resolvedDomain) => {
+				void this.persistResolvedApiDomain(resolvedDomain);
+			}
 		});
 		const resilientApi: PlaudApiClient = {
 			listFiles: async () => this.retryApiCall('sync.list_files', async () => api.listFiles()),
@@ -170,6 +176,16 @@ export default class PlaudSyncPlugin extends Plugin {
 			renderMarkdown: renderPlaudMarkdown,
 			upsertNote: upsertPlaudNote
 		});
+	}
+
+	private async persistResolvedApiDomain(resolvedDomain: string): Promise<void> {
+		const normalized = resolvedDomain.trim().replace(/\/+$/, '');
+		if (!normalized || normalized === this.settings.apiDomain) {
+			return;
+		}
+
+		this.settings.apiDomain = normalized;
+		await this.saveSettings();
 	}
 
 	private async retryApiCall<T>(operation: string, execute: () => Promise<T>): Promise<T> {

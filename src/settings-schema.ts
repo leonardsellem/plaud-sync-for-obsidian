@@ -8,7 +8,10 @@ export interface PlaudPluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PlaudPluginSettings = {
-	apiDomain: 'https://api.plaud.ai',
+	// Plaud has no global host anymore; requests must hit a regional host. This
+	// default is the EU host, but the API client auto-detects the correct region
+	// and falls back to the other regional hosts as needed.
+	apiDomain: 'https://api-euc1.plaud.ai',
 	syncFolder: 'Plaud',
 	syncOnStartup: true,
 	updateExisting: true,
