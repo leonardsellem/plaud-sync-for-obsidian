@@ -55,7 +55,8 @@ function formatSyncSummary(summary: PlaudSyncSummary): string {
 }
 
 export default class PlaudSyncPlugin extends Plugin {
-	settings: PlaudPluginSettings;
+	// Assigned in onload, which Obsidian runs before anything reads settings.
+	settings!: PlaudPluginSettings;
 	private syncRuntime: PlaudSyncRuntime | null = null;
 	private statusBarItem: HTMLElement | null = null;
 
