@@ -53,6 +53,7 @@ export interface CreatePlaudApiClientOptions {
 const V4_BASE_PATH = '/file-app/v4';
 const LIST_PAGE_SIZE = 1000;
 const MAX_LIST_PAGES = 1000;
+const MAX_FOLDER_DEPTH = 32;
 const LEGACY_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 // Plaud answers these with HTTP 200, so they need mapping to the auth category.
@@ -202,10 +203,12 @@ function readUserFolderName(parentFolder: unknown): string | undefined {
 	return readString(parentFolder.name) || undefined;
 }
 
-// Each recording sits in its own hidden container folder. parent_folder normally
-// skips it, except when the container's name differs from the recording's, such
-// as "Name (1)". Only then does parent_id match parent_folder.
-function hiddenContainerId(item: Record<string, unknown>): string {
+// A migrated recording sits in its own hidden container folder, which
+// parent_folder normally skips. When parent_id matches parent_folder, the parent
+// is either such a container that parent_folder failed to skip, as with "Name (1)",
+// or a real folder holding a recording that has no container, as with recordings
+// moved into a folder after the migration.
+function directParentFolderId(item: Record<string, unknown>): string {
 	const parentFolder = item.parent_folder;
 	if (!isRecord(parentFolder) || parentFolder.system_folder_type) {
 		return '';
@@ -213,6 +216,15 @@ function hiddenContainerId(item: Record<string, unknown>): string {
 
 	const folderId = readString(parentFolder.folder_id);
 	return folderId && folderId === readString(item.parent_id) ? folderId : '';
+}
+
+// Folders a person made have an icon. Containers and system folders do not.
+function isUserFolderNode(node: Record<string, unknown>): boolean {
+	return node.type === 1 && Boolean(readString(node.icon)) && !node.system_folder_type;
+}
+
+function isSystemFolderNode(node: Record<string, unknown>): boolean {
+	return node.type === 1 && Boolean(node.system_folder_type);
 }
 
 function readFolderNameAboveContainer(json: unknown, containerId: string): string | undefined {
@@ -310,54 +322,112 @@ export function createPlaudApiClient(options: CreatePlaudApiClientOptions): Plau
 		throw: false
 	});
 
-	return {
-		async listFiles(): Promise<PlaudFileSummary[]> {
-			const files: PlaudFileSummary[] = [];
-			let cursor = '';
+	// Follows a v4 list endpoint's next_cursor until the last page.
+	const listAllPages = async (path: string, query: Record<string, string>, label: string): Promise<unknown[]> => {
+		const items: unknown[] = [];
+		let cursor = '';
 
-			for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-				const params = new URLSearchParams({
-					sort_by: 'created',
-					sort_order: 'desc',
-					page_size: String(LIST_PAGE_SIZE)
-				});
-				if (cursor) {
-					params.set('cursor', cursor);
-				}
+		for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+			const params = new URLSearchParams({...query, page_size: String(LIST_PAGE_SIZE)});
+			if (cursor) {
+				params.set('cursor', cursor);
+			}
 
-				const data = unwrapData(
-					await getJson(`/recordings/all?${params.toString()}`),
-					'Plaud file list payload is malformed.'
-				);
-				if (!Array.isArray(data.items)) {
-					throw new PlaudApiError('invalid_response', 'Plaud file list payload must include items.');
-				}
+			const data = unwrapData(await getJson(`${path}?${params.toString()}`), `${label} payload is malformed.`);
+			const pageItems: unknown = data.items;
+			if (!Array.isArray(pageItems)) {
+				throw new PlaudApiError('invalid_response', `${label} payload must include items.`);
+			}
 
-				for (const item of data.items) {
-					const summary = toFileSummary(item);
-					if (!summary) {
+			items.push(...(pageItems as unknown[]));
+			cursor = readString(data.next_cursor);
+			if (!cursor) {
+				return items;
+			}
+		}
+
+		throw new PlaudApiError('invalid_response', `${label} did not end. Refusing a partial list.`);
+	};
+
+	// Plaud has no folder-tree endpoint, so walk it from the root. User folders can
+	// also sit inside the top-level system folders, such as Recordings.
+	const listUserFolderIds = async (): Promise<Set<string>> => {
+		const userFolderIds = new Set<string>();
+		const visited = new Set<string>();
+		let level = ['root'];
+
+		for (let depth = 0; depth < MAX_FOLDER_DEPTH && level.length > 0; depth += 1) {
+			const nextLevel: string[] = [];
+			for (const parentId of level) {
+				const children = await listAllPages('/folders/children', {node_id: parentId}, 'Plaud folder list');
+				for (const child of children) {
+					if (!isRecord(child)) {
 						continue;
 					}
 
-					const containerId = hiddenContainerId(item as Record<string, unknown>);
-					if (containerId) {
-						const v4FileId = readString((item as Record<string, unknown>).file_id);
-						summary.folder_name = readFolderNameAboveContainer(
-							await getJson(`/files/detail/${encodeURIComponent(v4FileId)}`),
-							containerId
-						);
+					const childId = readString(child.node_id);
+					if (!childId || visited.has(childId)) {
+						continue;
 					}
 
-					files.push(summary);
+					if (isUserFolderNode(child)) {
+						userFolderIds.add(childId);
+					} else if (!(parentId === 'root' && isSystemFolderNode(child))) {
+						continue;
+					}
+
+					visited.add(childId);
+					nextLevel.push(childId);
+				}
+			}
+			level = nextLevel;
+		}
+
+		return userFolderIds;
+	};
+
+	return {
+		async listFiles(): Promise<PlaudFileSummary[]> {
+			const items = await listAllPages(
+				'/recordings/all',
+				{sort_by: 'created', sort_order: 'desc'},
+				'Plaud file list'
+			);
+
+			const files: PlaudFileSummary[] = [];
+			const unresolved: Array<{summary: PlaudFileSummary; item: Record<string, unknown>; parentId: string}> = [];
+
+			for (const item of items) {
+				const summary = toFileSummary(item);
+				if (!summary) {
+					continue;
 				}
 
-				cursor = readString(data.next_cursor);
-				if (!cursor) {
-					return files;
+				files.push(summary);
+				const parentId = directParentFolderId(item as Record<string, unknown>);
+				if (parentId) {
+					unresolved.push({summary, item: item as Record<string, unknown>, parentId});
 				}
 			}
 
-			throw new PlaudApiError('invalid_response', 'Plaud file list did not end. Refusing a partial list.');
+			if (unresolved.length === 0) {
+				return files;
+			}
+
+			const userFolderIds = await listUserFolderIds();
+			for (const {summary, item, parentId} of unresolved) {
+				// A real folder: summary.folder_name already holds its name.
+				if (userFolderIds.has(parentId)) {
+					continue;
+				}
+
+				summary.folder_name = readFolderNameAboveContainer(
+					await getJson(`/files/detail/${encodeURIComponent(readString(item.file_id))}`),
+					parentId
+				);
+			}
+
+			return files;
 		},
 
 		async getFileDetail(fileId: string): Promise<PlaudFileDetail> {

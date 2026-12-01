@@ -105,14 +105,23 @@ test('listFiles treats system folders as no folder', async () => {
   assert.equal(file.folder_name, undefined);
 });
 
-function clientWithHiddenContainer(breadcrumbs) {
+const workFolder = {node_id: 'folder_1', name: 'Work', type: 1, icon: 'folder-icon', system_folder_type: 0};
+
+// A recording whose parent_id matches parent_folder, plus the folder tree and
+// breadcrumbs Plaud returns. Folders a person made have an icon; containers do not.
+function clientWithDirectParent({parent, breadcrumbs = [], folders = {}}) {
   const calls = [];
   const client = createPlaudApiClient({
     apiDomain: 'https://api.plaud.ai',
     token: 'tok_123',
     request: async (req) => {
       calls.push(req.url);
-      if (req.url.includes('/files/detail/')) {
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/folders/children')) {
+        const items = folders[url.searchParams.get('node_id')] ?? [];
+        return {status: 200, json: {status: 0, data: {items, next_cursor: ''}}};
+      }
+      if (url.pathname.includes('/files/detail/')) {
         return {status: 200, json: {status: 0, data: {node: {breadcrumbs}, meta: {file_id: 'f_abc'}}}};
       }
       return {
@@ -122,41 +131,88 @@ function clientWithHiddenContainer(breadcrumbs) {
           data: {
             items: [recording({
               file_id: 'f_abc',
-              parent_id: 'container',
-              parent_folder: {folder_id: 'container', name: 'Standup (1)', system_folder_type: 0}
+              parent_id: parent.node_id,
+              parent_folder: {folder_id: parent.node_id, name: parent.name, system_folder_type: 0}
             })]
           }
         }
       };
     }
   });
-  return {client, calls};
+  const detailCalls = () => calls.filter((url) => url.includes('/files/detail/')).length;
+  return {client, calls, detailCalls};
 }
 
+const container = {node_id: 'container', name: 'Standup (1)', type: 1, icon: '', system_folder_type: 0};
 const containerCrumb = {node_id: 'container', name: 'Standup (1)', system_folder_type: 0};
 const fileCrumb = {node_id: 'file', name: 'Standup', system_folder_type: 0};
 
-test('listFiles finds the real folder above a hidden container', async () => {
-  const {client, calls} = clientWithHiddenContainer([
-    {node_id: 'folder_1', name: 'Work', system_folder_type: 0},
-    containerCrumb,
-    fileCrumb
-  ]);
+test('listFiles keeps the folder of a recording placed directly in a user folder', async () => {
+  const {client, detailCalls} = clientWithDirectParent({parent: workFolder, folders: {root: [workFolder]}});
 
   const [file] = await client.listFiles();
 
   assert.equal(file.folder_name, 'Work');
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1], 'https://api.plaud.ai/file-app/v4/files/detail/f_abc');
+  assert.equal(detailCalls(), 0);
+});
+
+test('listFiles finds user folders nested inside other folders', async () => {
+  const team = {node_id: 'folder_2', name: 'Team', type: 1, icon: 'folder-icon', system_folder_type: 0};
+  const {client} = clientWithDirectParent({parent: team, folders: {root: [workFolder], folder_1: [team]}});
+
+  const [file] = await client.listFiles();
+
+  assert.equal(file.folder_name, 'Team');
+});
+
+test('listFiles finds user folders inside a top-level system folder', async () => {
+  const system = {node_id: 'system', name: 'Recordings', type: 1, icon: '', system_folder_type: 1};
+  const {client} = clientWithDirectParent({parent: workFolder, folders: {root: [system], system: [workFolder]}});
+
+  const [file] = await client.listFiles();
+
+  assert.equal(file.folder_name, 'Work');
+});
+
+test('listFiles does not walk into containers when listing folders', async () => {
+  const {client, calls} = clientWithDirectParent({
+    parent: container,
+    breadcrumbs: [{node_id: 'folder_1', name: 'Work', system_folder_type: 0}, containerCrumb, fileCrumb],
+    folders: {root: [workFolder, container]}
+  });
+
+  await client.listFiles();
+
+  const walked = calls
+    .filter((url) => url.includes('/folders/children'))
+    .map((url) => new URL(url).searchParams.get('node_id'));
+  assert.deepEqual(walked, ['root', 'folder_1']);
+});
+
+test('listFiles finds the real folder above a hidden container', async () => {
+  const {client, detailCalls, calls} = clientWithDirectParent({
+    parent: container,
+    breadcrumbs: [{node_id: 'folder_1', name: 'Work', system_folder_type: 0}, containerCrumb, fileCrumb],
+    folders: {root: [workFolder], folder_1: [container]}
+  });
+
+  const [file] = await client.listFiles();
+
+  assert.equal(file.folder_name, 'Work');
+  assert.equal(detailCalls(), 1);
+  assert.ok(calls.includes('https://api.plaud.ai/file-app/v4/files/detail/f_abc'));
 });
 
 test('listFiles uses the nearest folder above a hidden container', async () => {
-  const {client} = clientWithHiddenContainer([
-    {node_id: 'folder_1', name: 'Work', system_folder_type: 0},
-    {node_id: 'folder_2', name: 'Team', system_folder_type: 0},
-    containerCrumb,
-    fileCrumb
-  ]);
+  const {client} = clientWithDirectParent({
+    parent: container,
+    breadcrumbs: [
+      {node_id: 'folder_1', name: 'Work', system_folder_type: 0},
+      {node_id: 'folder_2', name: 'Team', system_folder_type: 0},
+      containerCrumb,
+      fileCrumb
+    ]
+  });
 
   const [file] = await client.listFiles();
 
@@ -164,7 +220,7 @@ test('listFiles uses the nearest folder above a hidden container', async () => {
 });
 
 test('listFiles treats a hidden container at the top level as no folder', async () => {
-  const {client} = clientWithHiddenContainer([containerCrumb, fileCrumb]);
+  const {client} = clientWithDirectParent({parent: container, breadcrumbs: [containerCrumb, fileCrumb]});
 
   const [file] = await client.listFiles();
 
@@ -172,11 +228,10 @@ test('listFiles treats a hidden container at the top level as no folder', async 
 });
 
 test('listFiles treats a hidden container in a system folder as no folder', async () => {
-  const {client} = clientWithHiddenContainer([
-    {node_id: 'system', name: 'Recordings', system_folder_type: 1},
-    containerCrumb,
-    fileCrumb
-  ]);
+  const {client} = clientWithDirectParent({
+    parent: container,
+    breadcrumbs: [{node_id: 'system', name: 'Recordings', system_folder_type: 1}, containerCrumb, fileCrumb]
+  });
 
   const [file] = await client.listFiles();
 
