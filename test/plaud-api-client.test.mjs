@@ -227,6 +227,7 @@ test('listFiles treats a hidden container at the top level as no folder', async 
   assert.equal(file.folder_name, undefined);
 });
 
+// A renamed recording outside any user folder, like one under Plaud's "Recordings".
 test('listFiles treats a hidden container in a system folder as no folder', async () => {
   const {client} = clientWithDirectParent({
     parent: container,

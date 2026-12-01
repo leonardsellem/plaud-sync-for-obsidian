@@ -204,10 +204,10 @@ function readUserFolderName(parentFolder: unknown): string | undefined {
 }
 
 // A migrated recording sits in its own hidden container folder, which
-// parent_folder normally skips. When parent_id matches parent_folder, the parent
-// is either such a container that parent_folder failed to skip, as with "Name (1)",
-// or a real folder holding a recording that has no container, as with recordings
-// moved into a folder after the migration.
+// parent_folder skips while the container's name matches the recording's. When
+// parent_id matches parent_folder, the parent is either a container whose name
+// differs, because the recording was renamed or the container is "Name (1)", or a
+// real folder holding a new recording that has no container.
 function directParentFolderId(item: Record<string, unknown>): string {
 	const parentFolder = item.parent_folder;
 	if (!isRecord(parentFolder) || parentFolder.system_folder_type) {
